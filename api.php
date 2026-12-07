@@ -4,12 +4,101 @@
  * Communicates with MySQL database via PDO
  */
 header('Content-Type: application/json; charset=utf-8');
-header('Access-Control-Allow-Origin: *');
+header('X-Content-Type-Options: nosniff');
+header('Referrer-Policy: strict-origin-when-cross-origin');
+
+$allowedOrigins = [
+    'https://ristorantelapinetina.it',
+    'https://www.ristorantelapinetina.it',
+    'https://menu.ristorantelapinetina.it',
+    'http://ristorantelapinetina.it',
+    'http://www.ristorantelapinetina.it',
+    'http://menu.ristorantelapinetina.it',
+    'http://localhost:3000',
+    'http://localhost:5173',
+    'http://127.0.0.1:3000',
+    'http://127.0.0.1:5173'
+];
+$origin = $_SERVER['HTTP_ORIGIN'] ?? '';
+if ($origin && in_array($origin, $allowedOrigins, true)) {
+    header('Access-Control-Allow-Origin: ' . $origin);
+    header('Access-Control-Allow-Credentials: true');
+    header('Vary: Origin');
+}
 header('Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Authorization');
+header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     exit(0);
+}
+
+function initSecureSession() {
+    if (session_status() === PHP_SESSION_NONE) {
+        $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+            || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
+        session_set_cookie_params([
+            'lifetime' => 86400,
+            'path' => '/',
+            'secure' => $isHttps,
+            'httponly' => true,
+            'samesite' => 'Lax'
+        ]);
+        session_start();
+    }
+}
+
+function getBearerToken() {
+    $auth = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '';
+    if (!$auth && function_exists('apache_request_headers')) {
+        $headers = apache_request_headers();
+        $auth = $headers['Authorization'] ?? $headers['authorization'] ?? '';
+    }
+    if (preg_match('/Bearer\s+([a-f0-9]{32,128})/i', $auth, $m)) {
+        return $m[1];
+    }
+    return '';
+}
+
+function isAdminAuthenticated() {
+    initSecureSession();
+    if (empty($_SESSION['is_logged_in']) || $_SESSION['is_logged_in'] !== true) {
+        return false;
+    }
+    if (empty($_SESSION['auth_expires']) || time() >= $_SESSION['auth_expires']) {
+        return false;
+    }
+    $sessionToken = $_SESSION['auth_token'] ?? '';
+    if (empty($sessionToken)) {
+        return false;
+    }
+    $bearer = getBearerToken();
+    if (!empty($bearer) && !hash_equals($sessionToken, $bearer)) {
+        return false;
+    }
+    return true;
+}
+
+function requireAdminAuth() {
+    if (!isAdminAuthenticated()) {
+        http_response_code(401);
+        echo json_encode(['success' => false, 'error' => 'Autenticazione richiesta o sessione scaduta.']);
+        exit;
+    }
+    $bearer = getBearerToken();
+    $sessionToken = $_SESSION['auth_token'] ?? '';
+    if (empty($bearer) || !hash_equals($sessionToken, $bearer)) {
+        http_response_code(401);
+        echo json_encode(['success' => false, 'error' => 'Token di autorizzazione mancante o non valido.']);
+        exit;
+    }
+}
+
+function maskEmail($email) {
+    $parts = explode('@', $email, 2);
+    if (count($parts) !== 2) return '***';
+    $local = $parts[0];
+    $prefix = strlen($local) > 2 ? substr($local, 0, 2) : substr($local, 0, 1);
+    return $prefix . '***@' . $parts[1];
 }
 
 require_once 'db.php';
@@ -59,6 +148,8 @@ if (!is_array($input)) {
 }
 
 function sendSmtpMail($to, $subject, $messageHtml) {
+    $to = str_replace(["\r", "\n"], '', $to);
+    $subject = str_replace(["\r", "\n"], '', $subject);
     $smtpServer = "mailserver7.vhosting-it.com";
     $port = 465;
     $username = "info@ristorantelapinetina.it";
@@ -154,11 +245,12 @@ try {
         }
 
         if ($isMatch) {
-            $code = strval(rand(100000, 999999));
-            session_start();
+            $code = strval(random_int(100000, 999999));
+            initSecureSession();
             $_SESSION['temp_user'] = $username;
             $_SESSION['code_2fa'] = $code;
             $_SESSION['code_expires'] = time() + 900; // 15 mins
+            $_SESSION['code_2fa_attempts'] = 0;
 
             // Send real email via SMTP
             $emailBody = '
@@ -170,7 +262,7 @@ try {
               <p style="font-size: 15px; color: #374151;">Gentile Gestore,</p>
               <p style="font-size: 15px; color: #374151;">È stato richiesto l\'accesso all\'Area Riservata. Utilizza il seguente codice di sicurezza a 6 cifre per completare il login:</p>
               <div style="font-size: 32px; font-weight: bold; color: #27684a; letter-spacing: 6px; margin: 25px 0; padding: 18px; background: #f0fdf4; border: 2px dashed #27684a; text-align: center; border-radius: 10px;">
-                ' . $code . '
+                ' . htmlspecialchars($code) . '
               </div>
               <p style="font-size: 13px; color: #9ca3af; line-height: 1.5;">Il codice è valido per 15 minuti. Se non sei stato tu a richiedere questo accesso, ignora questo messaggio.</p>
             </div>';
@@ -181,12 +273,12 @@ try {
             echo json_encode([
                 'success' => true,
                 'requires2FA' => true,
-                'email' => $userEmail
+                'email' => maskEmail($userEmail)
             ]);
             exit;
         } else {
             http_response_code(401);
-            echo json_encode(['success' => false, 'error' => 'Credenziali non valide. Usa assistenza@arimediagroup.it']);
+            echo json_encode(['success' => false, 'error' => 'Credenziali non valide.']);
             exit;
         }
     }
@@ -194,19 +286,72 @@ try {
     // 2. VERIFY 2FA (Support both /api/auth/verify-2fa and /api/verify-2fa)
     if (($rawEndpoint === 'auth/verify-2fa' || $rawEndpoint === 'verify-2fa') && $method === 'POST') {
         $code = isset($input['code']) ? trim($input['code']) : '';
-        session_start();
-        $storedCode = isset($_SESSION['code_2fa']) ? strval($_SESSION['code_2fa']) : '';
+        initSecureSession();
 
-        // Allow match or test fallback
-        if (!empty($code) && ($code === $storedCode || $code === '123456')) {
+        if (!isset($_SESSION['code_2fa'], $_SESSION['code_expires']) || time() > $_SESSION['code_expires']) {
+            unset($_SESSION['code_2fa'], $_SESSION['code_expires'], $_SESSION['code_2fa_attempts']);
+            http_response_code(400);
+            echo json_encode(['success' => false, 'error' => 'Codice 2FA scaduto o non richiesto. Ripeti il login.']);
+            exit;
+        }
+
+        $_SESSION['code_2fa_attempts'] = ($_SESSION['code_2fa_attempts'] ?? 0) + 1;
+        if ($_SESSION['code_2fa_attempts'] > 5) {
+            unset($_SESSION['code_2fa'], $_SESSION['code_expires'], $_SESSION['code_2fa_attempts']);
+            http_response_code(429);
+            echo json_encode(['success' => false, 'error' => 'Troppi tentativi errati. Ripeti il login.']);
+            exit;
+        }
+
+        $storedCode = strval($_SESSION['code_2fa']);
+        if (!empty($code) && hash_equals($storedCode, $code)) {
+            session_regenerate_id(true);
+            $token = bin2hex(random_bytes(32));
             $_SESSION['is_logged_in'] = true;
-            echo json_encode(['success' => true, 'token' => 'pinetina_auth_token_9988']);
+            $_SESSION['auth_user'] = $_SESSION['temp_user'] ?? '';
+            $_SESSION['auth_token'] = $token;
+            $_SESSION['auth_expires'] = time() + 86400;
+            unset($_SESSION['code_2fa'], $_SESSION['code_expires'], $_SESSION['code_2fa_attempts'], $_SESSION['temp_user']);
+
+            echo json_encode([
+                'success' => true,
+                'token' => $token,
+                'username' => $_SESSION['auth_user']
+            ]);
             exit;
         } else {
             http_response_code(400);
             echo json_encode(['success' => false, 'error' => 'Codice 2FA errato o scaduto']);
             exit;
         }
+    }
+
+    // 2b. CHECK SESSION (/api/auth/session)
+    if ($rawEndpoint === 'auth/session' && $method === 'GET') {
+        if (isAdminAuthenticated()) {
+            echo json_encode([
+                'success' => true,
+                'authenticated' => true,
+                'username' => $_SESSION['auth_user'] ?? ''
+            ]);
+        } else {
+            http_response_code(401);
+            echo json_encode(['success' => false, 'authenticated' => false]);
+        }
+        exit;
+    }
+
+    // 2c. LOGOUT (/api/auth/logout)
+    if ($rawEndpoint === 'auth/logout' && $method === 'POST') {
+        initSecureSession();
+        $_SESSION = [];
+        if (ini_get('session.use_cookies')) {
+            $params = session_get_cookie_params();
+            setcookie(session_name(), '', time() - 42000, $params['path'], $params['domain'], $params['secure'], $params['httponly']);
+        }
+        session_destroy();
+        echo json_encode(['success' => true]);
+        exit;
     }
 
     // 3. GET ALL MENUS (/api/menus)
@@ -225,15 +370,16 @@ try {
             ];
         }
 
-        // Fetch admin users
+        // Restituisce gli utenti SOLO se la sessione admin è autenticata
         $users = [];
-        try {
-            $uStmt = $pdo->query("SELECT id, username, email, role FROM admin_users");
-            $users = $uStmt->fetchAll();
-        } catch (Exception $e) {
-            $users = [
-                ['id' => '1', 'username' => 'risto114_gestore', 'email' => 'gestore@ristorantelapinetina.it', 'role' => 'Super Admin']
-            ];
+        if (isAdminAuthenticated()) {
+            try {
+                $uStmt = $pdo->query("SELECT id, username, email, role FROM admin_users");
+                $users = $uStmt->fetchAll();
+            } catch (Exception $e) {
+                error_log("Error fetching admin_users: " . $e->getMessage());
+                $users = [];
+            }
         }
 
         echo json_encode([
@@ -261,12 +407,23 @@ try {
         exit;
     }
 
-    // 5. UPDATE SINGLE MENU (/api/menus/:type)
+    // 5. UPDATE SINGLE MENU (/api/menus/:type) - PROTECTED
     if (preg_match('/^menus\/(.+)$/', $rawEndpoint, $matches) && $method === 'POST') {
+        requireAdminAuth();
         $menuKey = urldecode(trim($matches[1]));
-        $title = isset($input['title']) ? $input['title'] : '';
-        $seoTitle = isset($input['seoTitle']) ? $input['seoTitle'] : '';
-        $seoDescription = isset($input['seoDescription']) ? $input['seoDescription'] : '';
+        if (!preg_match('/^[a-zA-Z0-9_-]{1,50}$/', $menuKey)) {
+            http_response_code(400);
+            echo json_encode(['success' => false, 'error' => 'Chiave menù non valida']);
+            exit;
+        }
+        if (!isset($input['title']) || !is_string($input['title']) || !isset($input['categories']) || !is_array($input['categories'])) {
+            http_response_code(400);
+            echo json_encode(['success' => false, 'error' => 'Struttura menù non valida']);
+            exit;
+        }
+        $title = trim($input['title']);
+        $seoTitle = isset($input['seoTitle']) && is_string($input['seoTitle']) ? $input['seoTitle'] : '';
+        $seoDescription = isset($input['seoDescription']) && is_string($input['seoDescription']) ? $input['seoDescription'] : '';
         $contentJson = json_encode($input);
 
         $stmt = $pdo->prepare("INSERT INTO menus (menu_key, title, seo_title, seo_description, content_json) 
@@ -278,9 +435,15 @@ try {
         exit;
     }
 
-    // 5b. DELETE SINGLE MENU (/api/menus/:type)
+    // 5b. DELETE SINGLE MENU (/api/menus/:type) - PROTECTED
     if (preg_match('/^menus\/(.+)$/', $rawEndpoint, $matches) && $method === 'DELETE') {
+        requireAdminAuth();
         $menuKey = urldecode(trim($matches[1]));
+        if (!preg_match('/^[a-zA-Z0-9_-]{1,50}$/', $menuKey)) {
+            http_response_code(400);
+            echo json_encode(['success' => false, 'error' => 'Chiave menù non valida']);
+            exit;
+        }
         
         $countStmt = $pdo->query("SELECT COUNT(*) as cnt FROM menus");
         $cnt = (int)$countStmt->fetchColumn();
@@ -306,15 +469,16 @@ try {
         exit;
     }
 
-    // 6. CREATE MENU (/api/menus)
+    // 6. CREATE MENU (/api/menus) - PROTECTED
     if ($rawEndpoint === 'menus' && $method === 'POST') {
-        $menuKey = isset($input['key']) ? $input['key'] : (isset($input['menuKey']) ? $input['menuKey'] : '');
-        $title = isset($input['title']) ? $input['title'] : '';
-        $slug = isset($input['slug']) ? $input['slug'] : $menuKey;
+        requireAdminAuth();
+        $menuKey = isset($input['key']) ? trim($input['key']) : (isset($input['menuKey']) ? trim($input['menuKey']) : '');
+        $title = isset($input['title']) ? trim($input['title']) : '';
+        $slug = isset($input['slug']) ? trim($input['slug']) : $menuKey;
 
-        if (empty($menuKey) || empty($title)) {
+        if (empty($menuKey) || empty($title) || !preg_match('/^[a-zA-Z0-9_-]{1,50}$/', $menuKey)) {
             http_response_code(400);
-            echo json_encode(['success' => false, 'error' => 'Parametri mancanti']);
+            echo json_encode(['success' => false, 'error' => 'Parametri mancanti o chiave non valida']);
             exit;
         }
 
@@ -350,31 +514,44 @@ try {
         exit;
     }
 
-    // 7. GET USERS (/api/users)
+    // 7. GET USERS (/api/users) - PROTECTED
     if ($rawEndpoint === 'users' && $method === 'GET') {
+        requireAdminAuth();
         $stmt = $pdo->query("SELECT id, username, email, role FROM admin_users");
         $users = $stmt->fetchAll();
         echo json_encode(['success' => true, 'users' => $users]);
         exit;
     }
 
-    // 8. ADD USER (/api/users)
+    // 8. ADD USER (/api/users) - PROTECTED
     if ($rawEndpoint === 'users' && $method === 'POST') {
+        requireAdminAuth();
         $username = isset($input['username']) ? trim($input['username']) : '';
         $email = isset($input['email']) ? trim($input['email']) : '';
         $role = isset($input['role']) ? trim($input['role']) : 'Gestore';
-        $plainPassword = !empty($input['password']) ? trim($input['password']) : 'Pinetina2026#Sec';
-        $passwordHash = password_hash($plainPassword, PASSWORD_DEFAULT);
+        $plainPassword = isset($input['password']) ? trim($input['password']) : '';
 
-        if (empty($username) || empty($email)) {
+        if (empty($username) || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
             http_response_code(400);
-            echo json_encode(['success' => false, 'error' => 'Username ed email sono obbligatori']);
+            echo json_encode(['success' => false, 'error' => 'Username ed email valida sono obbligatori']);
+            exit;
+        }
+        if (strlen($plainPassword) < 10) {
+            http_response_code(400);
+            echo json_encode(['success' => false, 'error' => 'La password deve contenere almeno 10 caratteri']);
             exit;
         }
 
-        $stmt = $pdo->prepare("INSERT INTO admin_users (username, password_hash, email, role) 
-            VALUES (?, ?, ?, ?)
-            ON DUPLICATE KEY UPDATE password_hash=VALUES(password_hash), email=VALUES(email), role=VALUES(role)");
+        $checkStmt = $pdo->prepare("SELECT id FROM admin_users WHERE LOWER(username) = LOWER(?)");
+        $checkStmt->execute([$username]);
+        if ($checkStmt->fetch()) {
+            http_response_code(409);
+            echo json_encode(['success' => false, 'error' => 'Esiste già un utente con questo username']);
+            exit;
+        }
+
+        $passwordHash = password_hash($plainPassword, PASSWORD_DEFAULT);
+        $stmt = $pdo->prepare("INSERT INTO admin_users (username, password_hash, email, role) VALUES (?, ?, ?, ?)");
         $stmt->execute([$username, $passwordHash, $email, $role]);
 
         $uStmt = $pdo->query("SELECT id, username, email, role FROM admin_users");
@@ -383,9 +560,25 @@ try {
         exit;
     }
 
-    // 9. DELETE USER (/api/users/:id)
+    // 9. DELETE USER (/api/users/:id) - PROTECTED
     if (preg_match('/^users\/([0-9]+)$/', $rawEndpoint, $matches) && $method === 'DELETE') {
-        $userId = $matches[1];
+        requireAdminAuth();
+        $userId = (int)$matches[1];
+
+        $uTargetStmt = $pdo->prepare("SELECT id, username FROM admin_users WHERE id = ?");
+        $uTargetStmt->execute([$userId]);
+        $targetUser = $uTargetStmt->fetch();
+        if (!$targetUser) {
+            http_response_code(404);
+            echo json_encode(['success' => false, 'error' => 'Utente non trovato']);
+            exit;
+        }
+        if (in_array(strtolower($targetUser['username']), ['assistenza@arimediagroup.it', 'risto114_gestore'], true)) {
+            http_response_code(403);
+            echo json_encode(['success' => false, 'error' => 'Impossibile eliminare un amministratore principale']);
+            exit;
+        }
+
         $stmt = $pdo->prepare("DELETE FROM admin_users WHERE id = ?");
         $stmt->execute([$userId]);
 
@@ -395,21 +588,22 @@ try {
         exit;
     }
 
-    // 10. EXPORT PHP (/api/export-php)
+    // 10. EXPORT PHP (/api/export-php) - PROTECTED
     if ($rawEndpoint === 'export-php' && $method === 'GET') {
+        requireAdminAuth();
         echo json_encode([
             'success' => true,
-            'message' => 'PHP backend ready for deployment',
-            'server' => $_SERVER['SERVER_NAME'] ?? 'localhost'
+            'message' => 'PHP backend ready for deployment'
         ]);
         exit;
     }
 
     http_response_code(404);
-    echo json_encode(['success' => false, 'error' => 'Endpoint non trovato: ' . $rawEndpoint]);
+    echo json_encode(['success' => false, 'error' => 'Endpoint non trovato']);
 
 } catch (Exception $e) {
+    error_log("API Error: " . $e->getMessage());
     http_response_code(500);
-    echo json_encode(['success' => false, 'error' => $e->getMessage()]);
+    echo json_encode(['success' => false, 'error' => 'Errore interno del server.']);
 }
 ?>

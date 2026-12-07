@@ -507,11 +507,11 @@ function getDBConnection() {
                 $pdo = new PDO($dsn, DB_USER, DB_PASS_SECONDARY, $options);
             } catch (\PDOException $e2) {
                 error_log("Database connection failed: " . $e2->getMessage());
-                throw new \PDOException("Errore di connessione al database MySQL: " . $e2->getMessage(), (int)$e2->getCode());
+                throw new \PDOException("Errore di connessione al database MySQL.", (int)$e2->getCode());
             }
         } else {
             error_log("Database connection failed: " . $e->getMessage());
-            throw $e;
+            throw new \PDOException("Errore di connessione al database MySQL.", (int)$e->getCode());
         }
     }
 

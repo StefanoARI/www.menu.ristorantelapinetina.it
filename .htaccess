@@ -1,19 +1,39 @@
 <IfModule mod_headers.c>
-    # Rimuovi X-Frame-Options per consentire l'incorporamento iframe in www.ristorantelapinetina.it
+    # Rimuovi X-Frame-Options per consentire l'incorporamento iframe solo sui domini ufficiali
     Header unset X-Frame-Options
     Header always unset X-Frame-Options
 
-    # Autorizza esplicitamente l'incorporamento del menù nel sito principale www.ristorantelapinetina.it e ristorantelapinetina.it
-    Header set Content-Security-Policy "frame-ancestors *;"
-    Header always set Content-Security-Policy "frame-ancestors *;"
+    # Autorizza l'incorporamento del menù solo sui domini ufficiali di Ristorante La Pinetina
+    Header set Content-Security-Policy "frame-ancestors 'self' https://ristorantelapinetina.it https://www.ristorantelapinetina.it https://*.ristorantelapinetina.it http://ristorantelapinetina.it http://www.ristorantelapinetina.it;"
+    Header always set Content-Security-Policy "frame-ancestors 'self' https://ristorantelapinetina.it https://www.ristorantelapinetina.it https://*.ristorantelapinetina.it http://ristorantelapinetina.it http://www.ristorantelapinetina.it;"
 
-    # Abilita CORS per il caricamento di risorse, font e API
-    Header set Access-Control-Allow-Origin "*"
-    Header set Access-Control-Allow-Methods "GET, POST, OPTIONS"
-    Header set Access-Control-Allow-Headers "Content-Type, Authorization, X-Requested-With"
+    # Intestazioni di sicurezza standard
+    Header set X-Content-Type-Options "nosniff"
+    Header always set X-Content-Type-Options "nosniff"
+    Header set Referrer-Policy "strict-origin-when-cross-origin"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
 </IfModule>
 
 RewriteEngine On
+
+# Passa l'header Authorization a PHP anche sotto CGI/FastCGI su cPanel
+RewriteCond %{HTTP:Authorization} ^(.*)
+RewriteRule .* - [e=HTTP_AUTHORIZATION:%1]
+
+# Blocca l'accesso diretto a file e cartelle nascoste (.git, .env, .cpanel.yml, .aistudio, ecc.), preservando .well-known per SSL
+RewriteCond %{REQUEST_URI} !^/\.well-known/
+RewriteRule ^\. - [F,L]
+
+# Blocca l'accesso HTTP a file di schema, sorgenti, lockfile e configurazioni
+<FilesMatch "^(schema\.sql|server\.ts|tsconfig\.json|vite\.config\.ts|package(-lock)?\.json|bun\.lock|metadata\.json|config\.local(\.example)?\.php)$">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
 
 # Route /api/* requests to api.php
 RewriteCond %{REQUEST_FILENAME} !-f

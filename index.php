@@ -4,12 +4,9 @@
  */
 // Permetti l'incorporamento del menù nelle pagine del sito principale www.ristorantelapinetina.it e domini correlati
 header_remove("X-Frame-Options");
-header("Content-Security-Policy: frame-ancestors *;");
-header("Access-Control-Allow-Origin: *");
-header("Access-Control-Allow-Methods: GET, POST, OPTIONS");
-header("Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With");
-
-session_start();
+header("Content-Security-Policy: frame-ancestors 'self' https://ristorantelapinetina.it https://www.ristorantelapinetina.it https://*.ristorantelapinetina.it http://ristorantelapinetina.it http://www.ristorantelapinetina.it;");
+header("X-Content-Type-Options: nosniff");
+header("Referrer-Policy: strict-origin-when-cross-origin");
 ?>
 <!doctype html>
 <html lang="it">
@@ -90,7 +87,7 @@ session_start();
       ]
     }
     </script>
-    <script type="module" crossorigin src="assets/index-BC2d2Y-O.js"></script>
+    <script type="module" crossorigin src="assets/index-COh4K3CO.js"></script>
     <link rel="stylesheet" crossorigin href="assets/index-BnjbPFVH.css">
   </head>
   <body>

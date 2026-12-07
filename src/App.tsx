@@ -104,19 +104,20 @@ export default function App() {
   // Drag and drop state
   const [draggedItem, setDraggedItem] = useState<{ catIndex: number; itemIndex: number } | null>(null);
 
-  // Admin auth state with 24-hour persistent session
+  // Admin auth state with server-verified session
   const [isAdminLoggedIn, setIsAdminLoggedIn] = useState(false);
   const [authStep, setAuthStep] = useState<'login' | '2fa' | 'dashboard'>('login');
   const [loginUsername, setLoginUsername] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [twoFactorCode, setTwoFactorCode] = useState('');
+  const [twoFactorEmail, setTwoFactorEmail] = useState('');
+  const [authToken, setAuthToken] = useState('');
   const [authError, setAuthError] = useState('');
 
   // Admin edit states
   const [editingMenu, setEditingMenu] = useState<any>(null);
   const [copiedEmbed, setCopiedEmbed] = useState<string | null>(null);
-  const [phpExportData, setPhpExportData] = useState<any>(null);
 
   // New menu form state
   const [newMenuKey, setNewMenuKey] = useState('');
@@ -133,30 +134,98 @@ export default function App() {
 
   const currentMenu = menusData ? menusData[selectedMenuType] : null;
 
+  const getStoredAuthToken = (): string => {
+    if (authToken) return authToken;
+    try {
+      const raw = localStorage.getItem('pinetina_admin_session');
+      if (!raw) return '';
+      const parsed = JSON.parse(raw);
+      return typeof parsed?.token === 'string' ? parsed.token : '';
+    } catch {
+      return '';
+    }
+  };
+
+  const getAuthHeaders = (includeContentType = true): Record<string, string> => {
+    const headers: Record<string, string> = {};
+    if (includeContentType) headers['Content-Type'] = 'application/json';
+    const token = getStoredAuthToken();
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    return headers;
+  };
+
+  const invalidateClientSession = (message?: string) => {
+    setIsAdminLoggedIn(false);
+    setAuthStep('login');
+    setAuthToken('');
+    setTwoFactorCode('');
+    setAdminUsers([]);
+    localStorage.removeItem('pinetina_admin_session');
+    if (message) setAuthError(message);
+  };
+
+  const fetchAdminUsers = async (tokenOverride?: string) => {
+    try {
+      const token = tokenOverride || getStoredAuthToken();
+      const res = await fetch('/api/users', {
+        credentials: 'include',
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
+      if (res.status === 401) {
+        invalidateClientSession();
+        return;
+      }
+      const data = await res.json();
+      if (res.ok && data.success && Array.isArray(data.users)) {
+        setAdminUsers(data.users);
+      }
+    } catch (e) {
+      console.error('Error fetching admin users:', e);
+    }
+  };
+
   useEffect(() => {
     fetchData();
 
-    // Mantieni l'utente loggato per tutto il giorno a meno che non clicchi su Esci
-    try {
-      const storedSession = localStorage.getItem('pinetina_admin_session');
-      if (storedSession) {
+    const verifyStoredSession = async () => {
+      try {
+        const storedSession = localStorage.getItem('pinetina_admin_session');
+        if (!storedSession) return;
         const session = JSON.parse(storedSession);
-        if (session && session.expiresAt && session.expiresAt > Date.now()) {
-          setIsAdminLoggedIn(true);
-          setAuthStep('dashboard');
-          if (session.username) setLoginUsername(session.username);
-        } else {
+        if (!session || !session.expiresAt || session.expiresAt <= Date.now() || !session.token) {
           localStorage.removeItem('pinetina_admin_session');
+          return;
         }
+        const res = await fetch('/api/auth/session', {
+          credentials: 'include',
+          headers: { Authorization: `Bearer ${session.token}` }
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.authenticated) {
+            setAuthToken(session.token);
+            setIsAdminLoggedIn(true);
+            setAuthStep('dashboard');
+            if (data.username || session.username) {
+              setLoginUsername(data.username || session.username);
+            }
+            fetchAdminUsers(session.token);
+            return;
+          }
+        }
+        localStorage.removeItem('pinetina_admin_session');
+      } catch (e) {
+        console.error('Session verification error:', e);
+        localStorage.removeItem('pinetina_admin_session');
       }
-    } catch (e) {
-      console.error('Session recovery error:', e);
-    }
+    };
+
+    verifyStoredSession();
   }, []);
 
   const fetchData = async () => {
     try {
-      const res = await fetch('/api/menus');
+      const res = await fetch('/api/menus', { credentials: 'include' });
       const data = await res.json();
       const loadedMenus = data.menus || {};
       
@@ -378,7 +447,7 @@ export default function App() {
       ]
     };
 
-    schemaScript.textContent = JSON.stringify(restaurantSchema, null, 2);
+    schemaScript.textContent = JSON.stringify(restaurantSchema, null, 2).replace(/</g, '\\u003c');
   }, [selectedMenuType, currentMenu]);
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
@@ -387,11 +456,13 @@ export default function App() {
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: loginUsername, password: loginPassword })
       });
       const data = await res.json();
       if (res.ok && data.success) {
+        setTwoFactorEmail(data.email || '');
         setAuthStep('2fa');
       } else {
         setAuthError(data.error || 'Credenziali non valide');
@@ -407,23 +478,26 @@ export default function App() {
     try {
       const res = await fetch('/api/auth/verify-2fa', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code: twoFactorCode })
       });
       const data = await res.json();
-      if (res.ok && data.success) {
+      if (res.ok && data.success && data.token) {
+        setAuthToken(data.token);
         setIsAdminLoggedIn(true);
         setAuthStep('dashboard');
+        setLoginPassword('');
 
-        // Memorizza l'accesso per 24 ore (tutto il giorno) fino al click su "Esci"
+        // Memorizza token e riferimento sessione (verificato lato server) per 24 ore
         localStorage.setItem('pinetina_admin_session', JSON.stringify({
-          token: data.token || 'pinetina_admin_auth',
-          username: loginUsername,
+          token: data.token,
+          username: data.username || loginUsername,
           loginTime: Date.now(),
           expiresAt: Date.now() + 24 * 60 * 60 * 1000
         }));
 
-        fetchPhpExport();
+        fetchAdminUsers(data.token);
       } else {
         setAuthError(data.error || 'Codice 2FA errato');
       }
@@ -432,33 +506,35 @@ export default function App() {
     }
   };
 
-  const handleLogout = () => {
-    setIsAdminLoggedIn(false);
-    setAuthStep('login');
-    setTwoFactorCode('');
+  const handleLogout = async () => {
+    try {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'include',
+        headers: getAuthHeaders(false)
+      });
+    } catch {
+      // Ignore network errors on logout
+    }
     setLoginUsername('');
     setLoginPassword('');
     setShowLoginPassword(false);
-    localStorage.removeItem('pinetina_admin_session');
-  };
-
-  const fetchPhpExport = async () => {
-    try {
-      const res = await fetch('/api/export-php');
-      const data = await res.json();
-      if (data.success) setPhpExportData(data);
-    } catch (err) {
-      console.error(err);
-    }
+    setTwoFactorEmail('');
+    invalidateClientSession();
   };
 
   const handleSaveMenuChanges = async () => {
     try {
       const res = await fetch(`/api/menus/${encodeURIComponent(selectedMenuType)}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: getAuthHeaders(true),
         body: JSON.stringify(editingMenu)
       });
+      if (res.status === 401) {
+        invalidateClientSession('Sessione scaduta. Effettua nuovamente il login.');
+        return;
+      }
       const data = await res.json();
       if (res.ok && data.success) {
         alert('Menù aggiornato con successo sul database MySQL!');
@@ -504,9 +580,14 @@ export default function App() {
     try {
       const res = await fetch('/api/menus', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: getAuthHeaders(true),
         body: JSON.stringify({ key: safeKey, title: newMenuTitle.trim(), slug: safeSlug })
       });
+      if (res.status === 401) {
+        invalidateClientSession('Sessione scaduta. Effettua nuovamente il login.');
+        return;
+      }
       const data = await res.json();
       if (res.ok && data.success) {
         alert('Nuovo menù creato con successo!');
@@ -536,8 +617,14 @@ export default function App() {
     }
     try {
       const res = await fetch(`/api/menus/${encodeURIComponent(selectedMenuType)}`, {
-        method: 'DELETE'
+        method: 'DELETE',
+        credentials: 'include',
+        headers: getAuthHeaders(false)
       });
+      if (res.status === 401) {
+        invalidateClientSession('Sessione scaduta. Effettua nuovamente il login.');
+        return;
+      }
       const data = await res.json();
       if (res.ok && data.success) {
         alert(`Menù "${menuTitle}" eliminato con successo!`);
@@ -598,17 +685,14 @@ export default function App() {
   };
 
   const generateRandomPassword = () => {
-    const lower = 'abcdefghjkmnpqrstuvwxyz';
-    const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
-    const numbers = '23456789';
-    const symbols = '!@#$%&*';
-    
-    let pwd = 'Pinetina';
-    for (let i = 0; i < 2; i++) pwd += upper.charAt(Math.floor(Math.random() * upper.length));
-    for (let i = 0; i < 2; i++) pwd += lower.charAt(Math.floor(Math.random() * lower.length));
-    pwd += symbols.charAt(Math.floor(Math.random() * symbols.length));
-    for (let i = 0; i < 3; i++) pwd += numbers.charAt(Math.floor(Math.random() * numbers.length));
-    
+    const charset = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#$%&*';
+    const length = 14;
+    const randomValues = new Uint32Array(length);
+    window.crypto.getRandomValues(randomValues);
+    let pwd = '';
+    for (let i = 0; i < length; i++) {
+      pwd += charset.charAt(randomValues[i] % charset.length);
+    }
     setNewUserPassword(pwd);
     setShowPassword(true);
   };
@@ -616,17 +700,26 @@ export default function App() {
   const handleAddUser = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newUserName || !newUserEmail) return;
+    if (!newUserPassword || newUserPassword.trim().length < 10) {
+      alert('Inserisci o genera una password di almeno 10 caratteri.');
+      return;
+    }
     try {
       const res = await fetch('/api/users', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: getAuthHeaders(true),
         body: JSON.stringify({ 
           username: newUserName, 
           email: newUserEmail, 
           role: newUserRole,
-          password: newUserPassword || undefined
+          password: newUserPassword.trim()
         })
       });
+      if (res.status === 401) {
+        invalidateClientSession('Sessione scaduta. Effettua nuovamente il login.');
+        return;
+      }
       const data = await res.json();
       if (res.ok && data.success) {
         setAdminUsers(data.users);
@@ -646,10 +739,20 @@ export default function App() {
   const handleDeleteUser = async (id: string) => {
     if (!confirm('Sei sicuro di voler eliminare questo utente?')) return;
     try {
-      const res = await fetch(`/api/users/${id}`, { method: 'DELETE' });
+      const res = await fetch(`/api/users/${id}`, {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: getAuthHeaders(false)
+      });
+      if (res.status === 401) {
+        invalidateClientSession('Sessione scaduta. Effettua nuovamente il login.');
+        return;
+      }
       const data = await res.json();
       if (res.ok && data.success) {
         setAdminUsers(data.users);
+      } else {
+        alert('Errore: ' + (data.error || 'Impossibile eliminare utente'));
       }
     } catch (err) {
       alert('Errore eliminazione.');
@@ -1595,7 +1698,7 @@ export default function App() {
                       </div>
                       <h2 className="text-3xl font-serif font-bold text-stone-900">Verifica 2FA</h2>
                       <p className="text-stone-500 text-sm mt-1">
-                        Codice inviato via e-mail a <strong className="text-stone-800">assistenza@arimediagroup.it</strong>
+                        Codice inviato via e-mail a <strong className="text-stone-800">{twoFactorEmail || 'la tua email aziendale'}</strong>
                       </p>
                     </div>
 

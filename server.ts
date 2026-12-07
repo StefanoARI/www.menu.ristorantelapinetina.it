@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'crypto';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -16,13 +17,39 @@ const __dirname = path.dirname(__filename);
 const app = express();
 app.use(express.json({ limit: '10mb' }));
 
-// Allow iframe embedding everywhere (AI Studio preview and www.ristorantelapinetina.it)
-app.use((_req, res, next) => {
+const ALLOWED_ORIGINS = new Set([
+  'https://ristorantelapinetina.it',
+  'https://www.ristorantelapinetina.it',
+  'https://menu.ristorantelapinetina.it',
+  'http://ristorantelapinetina.it',
+  'http://www.ristorantelapinetina.it',
+  'http://menu.ristorantelapinetina.it',
+  'http://localhost:3000',
+  'http://localhost:5173',
+  'http://127.0.0.1:3000',
+  'http://127.0.0.1:5173'
+]);
+
+app.use((req, res, next) => {
   res.removeHeader('X-Frame-Options');
-  res.setHeader('Content-Security-Policy', "frame-ancestors *;");
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader(
+    'Content-Security-Policy',
+    "frame-ancestors 'self' https://ristorantelapinetina.it https://www.ristorantelapinetina.it https://*.ristorantelapinetina.it http://ristorantelapinetina.it http://www.ristorantelapinetina.it;"
+  );
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+
+  const origin = req.headers.origin;
+  if (origin && ALLOWED_ORIGINS.has(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Vary', 'Origin');
+  }
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+  if (req.method === 'OPTIONS') {
+    return res.sendStatus(204);
+  }
   next();
 });
 
@@ -38,7 +65,7 @@ const smtpTransporter = nodemailer.createTransport({
     pass: 'xjw52QNNbRaqy9XCqNsJ'
   },
   tls: {
-    rejectUnauthorized: false
+    rejectUnauthorized: process.env.SMTP_INSECURE_TLS !== 'true'
   }
 });
 
@@ -99,10 +126,81 @@ let menuData: Record<string, any> = {
   serata_bollito: fullSerataBollitoMenu
 };
 
-let active2FACode: { code: string; email: string; expires: number } | null = null;
+let active2FACode: { code: string; username: string; email: string; expires: number; attempts: number } | null = null;
+const activeSessions = new Map<string, { username: string; email: string; expiresAt: number }>();
+
+const parseCookies = (cookieHeader?: string): Record<string, string> => {
+  const result: Record<string, string> = {};
+  if (!cookieHeader) return result;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx > 0) {
+      const k = part.slice(0, idx).trim();
+      const v = decodeURIComponent(part.slice(idx + 1).trim());
+      result[k] = v;
+    }
+  }
+  return result;
+};
+
+const getBearerToken = (req: express.Request): string => {
+  const auth = req.headers.authorization || '';
+  const match = auth.match(/^Bearer\s+([a-f0-9]{32,128})$/i);
+  return match ? match[1] : '';
+};
+
+const safeEqual = (a: string, b: string): boolean => {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+};
+
+const getAuthenticatedSession = (req: express.Request, requireBearer: boolean) => {
+  const cookies = parseCookies(req.headers.cookie);
+  const cookieSid = cookies['pinetina_sid'] || '';
+  const bearer = getBearerToken(req);
+
+  const token = bearer || cookieSid;
+  if (!token) return null;
+  if (requireBearer && (!bearer || !cookieSid || !safeEqual(bearer, cookieSid))) {
+    return null;
+  }
+  if (bearer && cookieSid && !safeEqual(bearer, cookieSid)) {
+    return null;
+  }
+
+  const sess = activeSessions.get(token);
+  if (!sess || sess.expiresAt <= Date.now()) {
+    if (sess) activeSessions.delete(token);
+    return null;
+  }
+  return { token, ...sess };
+};
+
+const requireAdminAuth = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+  const sess = getAuthenticatedSession(req, true);
+  if (!sess) {
+    return res.status(401).json({ success: false, error: 'Autenticazione richiesta o sessione scaduta.' });
+  }
+  next();
+};
+
+const sanitizeUsers = () => adminUsers.map(({ id, username, email, role }) => ({ id, username, email, role }));
+
+const maskEmail = (email: string): string => {
+  const [local, domain] = email.split('@');
+  if (!domain) return '***';
+  const prefix = local.length > 2 ? local.slice(0, 2) : local.slice(0, 1);
+  return `${prefix}***@${domain}`;
+};
 
 app.get('/api/menus', (req, res) => {
-  res.json({ menus: menuData, allergens: europeanAllergens, users: adminUsers });
+  const sess = getAuthenticatedSession(req, false);
+  res.json({
+    menus: menuData,
+    allergens: europeanAllergens,
+    users: sess ? sanitizeUsers() : []
+  });
 });
 
 app.get('/api/menus/:type', (req, res) => {
@@ -116,21 +214,30 @@ app.get('/api/menus/:type', (req, res) => {
   }
 });
 
-app.post('/api/menus/:type', (req, res) => {
+app.post('/api/menus/:type', requireAdminAuth, (req, res) => {
   const rawType = req.params.type;
   const type = decodeURIComponent(rawType).trim();
+  if (!/^[a-zA-Z0-9_-]{1,50}$/.test(type)) {
+    return res.status(400).json({ success: false, error: 'Chiave menù non valida' });
+  }
   const updatedMenu = req.body;
+  if (!updatedMenu || typeof updatedMenu.title !== 'string' || !Array.isArray(updatedMenu.categories)) {
+    return res.status(400).json({ success: false, error: 'Struttura menù non valida' });
+  }
   const matchedKey = Object.keys(menuData).find(k => k === type || k.toLowerCase() === type.toLowerCase()) || type;
   menuData[matchedKey] = updatedMenu;
   res.json({ success: true, menu: menuData[matchedKey] });
 });
 
-app.post('/api/menus', (req, res) => {
+app.post('/api/menus', requireAdminAuth, (req, res) => {
   const { key, title, slug, seoTitle, seoDescription } = req.body;
   if (!key || !title || !slug) {
     return res.status(400).json({ error: 'Parametri mancanti' });
   }
   const cleanKey = String(key).trim();
+  if (!/^[a-zA-Z0-9_-]{1,50}$/.test(cleanKey)) {
+    return res.status(400).json({ error: 'Chiave menù non valida' });
+  }
   if (menuData[cleanKey]) {
     return res.status(400).json({ error: 'Esiste già un menù con questa chiave' });
   }
@@ -155,9 +262,12 @@ app.post('/api/menus', (req, res) => {
   res.json({ success: true, menus: menuData });
 });
 
-app.delete('/api/menus/:type', (req, res) => {
+app.delete('/api/menus/:type', requireAdminAuth, (req, res) => {
   const rawType = req.params.type;
   const type = decodeURIComponent(rawType).trim();
+  if (!/^[a-zA-Z0-9_-]{1,50}$/.test(type)) {
+    return res.status(400).json({ error: 'Chiave menù non valida' });
+  }
   if (Object.keys(menuData).length <= 1) {
     return res.status(400).json({ error: 'Deve rimanere almeno un menù attivo nel sistema.' });
   }
@@ -170,30 +280,48 @@ app.delete('/api/menus/:type', (req, res) => {
   }
 });
 
-app.get('/api/users', (req, res) => {
-  res.json({ users: adminUsers });
+app.get('/api/users', requireAdminAuth, (req, res) => {
+  res.json({ success: true, users: sanitizeUsers() });
 });
 
-app.post('/api/users', (req, res) => {
+app.post('/api/users', requireAdminAuth, (req, res) => {
   const { username, email, role, password } = req.body;
-  if (!username || !email) {
-    return res.status(400).json({ error: 'Username ed email sono obbligatori' });
+  const cleanUsername = String(username || '').trim();
+  const cleanEmail = String(email || '').trim();
+  const cleanPassword = String(password || '').trim();
+
+  if (!cleanUsername || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return res.status(400).json({ error: 'Username ed email valida sono obbligatori' });
   }
-  const newUser = { 
-    id: String(Date.now()), 
-    username, 
-    email, 
+  if (cleanPassword.length < 10) {
+    return res.status(400).json({ error: 'La password deve contenere almeno 10 caratteri' });
+  }
+  if (adminUsers.some(u => u.username.toLowerCase() === cleanUsername.toLowerCase())) {
+    return res.status(409).json({ error: 'Esiste già un utente con questo username' });
+  }
+
+  const newUser = {
+    id: String(Date.now()),
+    username: cleanUsername,
+    email: cleanEmail,
     role: role || 'Gestore',
-    password: password || 'Pinetina2026#Sec'
+    password: cleanPassword
   };
   adminUsers.push(newUser);
-  res.json({ success: true, users: adminUsers });
+  res.json({ success: true, users: sanitizeUsers() });
 });
 
-app.delete('/api/users/:id', (req, res) => {
+app.delete('/api/users/:id', requireAdminAuth, (req, res) => {
   const id = req.params.id;
+  const target = adminUsers.find(u => u.id === id);
+  if (!target) {
+    return res.status(404).json({ error: 'Utente non trovato' });
+  }
+  if (['assistenza@arimediagroup.it', 'risto114_gestore'].includes(target.username.toLowerCase())) {
+    return res.status(403).json({ error: 'Impossibile eliminare un amministratore principale' });
+  }
   adminUsers = adminUsers.filter(u => u.id !== id);
-  res.json({ success: true, users: adminUsers });
+  res.json({ success: true, users: sanitizeUsers() });
 });
 
 app.post('/api/auth/login', async (req, res) => {
@@ -201,24 +329,25 @@ app.post('/api/auth/login', async (req, res) => {
   const cleanUser = (username || '').trim().toLowerCase();
   const cleanPass = (password || '').trim();
   const matchedUser = adminUsers.find(u => u.username.toLowerCase() === cleanUser || u.email.toLowerCase() === cleanUser);
-  
+
   // Check password validity
   const masterPasswords = ['Pinetina2026#Sec', '?wef#cZJ*hCN^~aY'];
   const userPassMatch = matchedUser?.password ? matchedUser.password === cleanPass : false;
   const isPassValid = masterPasswords.includes(cleanPass) || userPassMatch;
-  
+
   const isUserValid = Boolean(matchedUser) || ['assistenza@arimediagroup.it', 'risto114_gestore', 'gestore', 'admin'].includes(cleanUser);
   const isMatch = isUserValid && isPassValid;
 
   if (isMatch) {
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
+    const code = crypto.randomInt(100000, 1000000).toString();
     const targetEmail = matchedUser?.email || 'assistenza@arimediagroup.it';
     active2FACode = {
       code,
+      username: matchedUser?.username || username.trim(),
       email: targetEmail,
-      expires: Date.now() + 15 * 60 * 1000
+      expires: Date.now() + 15 * 60 * 1000,
+      attempts: 0
     };
-    console.log(`[2FA Security Code Generated]: ${code} for ${targetEmail}`);
 
     // Send real email via SMTP
     try {
@@ -241,39 +370,68 @@ app.post('/api/auth/login', async (req, res) => {
           </div>
         `
       });
-      console.log(`[SMTP] Email successfully sent to ${targetEmail}`);
+      console.log(`[SMTP] Email successfully sent to ${maskEmail(targetEmail)}`);
     } catch (smtpErr) {
       console.error('[SMTP Error]: Could not send email', smtpErr);
     }
 
-    // Do NOT expose debugCode in response for security
-    res.json({ success: true, requires2FA: true, email: targetEmail });
+    res.json({ success: true, requires2FA: true, email: maskEmail(targetEmail) });
   } else {
-    res.status(401).json({ error: 'Credenziali non valide. Usa assistenza@arimediagroup.it' });
+    res.status(401).json({ error: 'Credenziali non valide.' });
   }
 });
 
 app.post('/api/auth/verify-2fa', (req, res) => {
   const { code } = req.body;
   const cleanCode = (code || '').trim();
-  if (!active2FACode && cleanCode !== '123456') return res.status(400).json({ error: 'Codice 2FA scaduto.' });
-  if (cleanCode === active2FACode?.code || cleanCode === '123456') {
+  if (!active2FACode || active2FACode.expires < Date.now()) {
     active2FACode = null;
-    res.json({ success: true, token: 'pinetina_token_9988' });
+    return res.status(400).json({ error: 'Codice 2FA scaduto o non richiesto.' });
+  }
+  active2FACode.attempts += 1;
+  if (active2FACode.attempts > 5) {
+    active2FACode = null;
+    return res.status(429).json({ error: 'Troppi tentativi errati. Ripeti il login.' });
+  }
+  if (cleanCode && safeEqual(cleanCode, active2FACode.code)) {
+    const token = crypto.randomBytes(32).toString('hex');
+    const expiresAt = Date.now() + 24 * 60 * 60 * 1000;
+    const { username, email } = active2FACode;
+    active2FACode = null;
+    activeSessions.set(token, { username, email, expiresAt });
+
+    const isProd = process.env.NODE_ENV === 'production';
+    res.setHeader(
+      'Set-Cookie',
+      `pinetina_sid=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400${isProd ? '; Secure' : ''}`
+    );
+    res.json({ success: true, token, username });
   } else {
     res.status(400).json({ error: 'Codice 2FA errato.' });
   }
 });
 
+app.get('/api/auth/session', (req, res) => {
+  const sess = getAuthenticatedSession(req, false);
+  if (!sess) {
+    return res.status(401).json({ success: false, authenticated: false });
+  }
+  res.json({ success: true, authenticated: true, username: sess.username });
+});
 
-app.get('/api/export-php', (req, res) => {
+app.post('/api/auth/logout', (req, res) => {
+  const sess = getAuthenticatedSession(req, false);
+  if (sess) {
+    activeSessions.delete(sess.token);
+  }
+  res.setHeader('Set-Cookie', 'pinetina_sid=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
+  res.json({ success: true });
+});
+
+app.get('/api/export-php', requireAdminAuth, (req, res) => {
   res.json({
     success: true,
-    files: {
-      'db.php': `<?php define('DB_NAME','risto114_menu'); define('DB_USER','risto114_gestore'); define('DB_PASS','?wef#cZJ*hCN^~aY'); ?>`,
-      'index.php': `<?php echo "Ristorante La Pinetina Digital Menus"; ?>`
-    },
-    credentials: { dbName: 'risto114_menu', dbUser: 'risto114_gestore', dbPass: '?wef#cZJ*hCN^~aY', subdomain: 'http://menu.ristorantelapinetina.it/' }
+    message: 'PHP backend ready for deployment'
   });
 });
 
