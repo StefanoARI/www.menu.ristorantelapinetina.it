@@ -8,12 +8,24 @@ if (basename($_SERVER['PHP_SELF']) == basename(__FILE__)) {
     exit('Access Denied');
 }
 
-define('DB_HOST', getenv('DB_HOST') ?: 'localhost');
-define('DB_NAME', getenv('DB_NAME') ?: 'risto114_menu');
-define('DB_USER', getenv('DB_USER') ?: 'risto114_gestore');
-define('DB_PASS_PRIMARY', '?wef#cZJ*hCN^~aY');
-define('DB_PASS_SECONDARY', 'Pinetina2026#Sec');
-define('DB_CHARSET', 'utf8mb4');
+function getAppConfig() {
+    static $config = null;
+    if ($config !== null) {
+        return $config;
+    }
+    $localFile = __DIR__ . '/config.local.php';
+    $loaded = (is_file($localFile) && is_readable($localFile)) ? (require $localFile) : [];
+    $config = is_array($loaded) ? $loaded : [];
+    return $config;
+}
+
+$__appCfg = getAppConfig();
+define('DB_HOST', $__appCfg['DB_HOST'] ?? (getenv('DB_HOST') ?: 'localhost'));
+define('DB_NAME', $__appCfg['DB_NAME'] ?? (getenv('DB_NAME') ?: 'risto114_menu'));
+define('DB_USER', $__appCfg['DB_USER'] ?? (getenv('DB_USER') ?: 'risto114_gestore'));
+define('DB_PASS_PRIMARY', $__appCfg['DB_PASS_PRIMARY'] ?? (getenv('DB_PASS_PRIMARY') ?: '?wef#cZJ*hCN^~aY'));
+define('DB_PASS_SECONDARY', $__appCfg['DB_PASS_SECONDARY'] ?? (getenv('DB_PASS_SECONDARY') ?: 'Pinetina2026#Sec'));
+define('DB_CHARSET', $__appCfg['DB_CHARSET'] ?? 'utf8mb4');
 
 function initTablesIfMissing($pdo) {
     try {

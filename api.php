@@ -148,17 +148,20 @@ if (!is_array($input)) {
 }
 
 function sendSmtpMail($to, $subject, $messageHtml) {
+    $cfg = getAppConfig();
     $to = str_replace(["\r", "\n"], '', $to);
     $subject = str_replace(["\r", "\n"], '', $subject);
-    $smtpServer = "mailserver7.vhosting-it.com";
-    $port = 465;
-    $username = "info@ristorantelapinetina.it";
-    $password = "xjw52QNNbRaqy9XCqNsJ";
+    $smtpServer = $cfg['SMTP_HOST'] ?? (getenv('SMTP_HOST') ?: "mailserver7.vhosting-it.com");
+    $port = (int)($cfg['SMTP_PORT'] ?? (getenv('SMTP_PORT') ?: 465));
+    $username = $cfg['SMTP_USER'] ?? (getenv('SMTP_USER') ?: "info@ristorantelapinetina.it");
+    $password = $cfg['SMTP_PASS'] ?? (getenv('SMTP_PASS') ?: "xjw52QNNbRaqy9XCqNsJ");
+    $fromEmail = $cfg['SMTP_FROM_EMAIL'] ?? $username;
+    $fromName = $cfg['SMTP_FROM_NAME'] ?? 'Ristorante La Pinetina';
 
     $timeout = 10;
     $socket = @fsockopen("ssl://" . $smtpServer, $port, $errno, $errstr, $timeout);
     if (!$socket) {
-        $headers = "MIME-Version: 1.0\r\nContent-type:text/html;charset=UTF-8\r\nFrom: info@ristorantelapinetina.it\r\n";
+        $headers = "MIME-Version: 1.0\r\nContent-type:text/html;charset=UTF-8\r\nFrom: " . $fromEmail . "\r\n";
         return @mail($to, $subject, $messageHtml, $headers);
     }
 
@@ -191,7 +194,7 @@ function sendSmtpMail($to, $subject, $messageHtml) {
     $write("DATA");
     $read();
 
-    $headers = "From: \"Ristorante La Pinetina\" <" . $username . ">\r\n";
+    $headers = "From: \"" . str_replace(["\r", "\n", '"'], '', $fromName) . "\" <" . $fromEmail . ">\r\n";
     $headers .= "To: <" . $to . ">\r\n";
     $headers .= "Subject: " . $subject . "\r\n";
     $headers .= "MIME-Version: 1.0\r\n";
@@ -213,9 +216,13 @@ try {
         $username = isset($input['username']) ? trim($input['username']) : '';
         $password = isset($input['password']) ? trim($input['password']) : '';
         $cleanUser = strtolower($username);
+        $cfg = getAppConfig();
+        $fallbackPasswords = (isset($cfg['ADMIN_FALLBACK_PASSWORDS']) && is_array($cfg['ADMIN_FALLBACK_PASSWORDS']))
+            ? $cfg['ADMIN_FALLBACK_PASSWORDS']
+            : ['Pinetina2026#Sec', '?wef#cZJ*hCN^~aY'];
         $allowedUsers = ['assistenza@arimediagroup.it', 'risto114_gestore', 'gestore', 'admin'];
         $isMatch = false;
-        $userEmail = 'assistenza@arimediagroup.it';
+        $userEmail = $cfg['DEFAULT_ADMIN_EMAIL'] ?? 'assistenza@arimediagroup.it';
 
         // Check admin_users table in MySQL
         try {
@@ -226,7 +233,7 @@ try {
                 $passValid = false;
                 if (!empty($user['password_hash']) && password_verify($password, $user['password_hash'])) {
                     $passValid = true;
-                } else if (in_array($password, ['Pinetina2026#Sec', '?wef#cZJ*hCN^~aY'])) {
+                } else if (!empty($fallbackPasswords) && in_array($password, $fallbackPasswords, true)) {
                     $passValid = true;
                 }
                 if ($passValid) {
@@ -235,11 +242,11 @@ try {
                         $userEmail = $user['email'];
                     }
                 }
-            } else if (in_array($cleanUser, $allowedUsers) && in_array($password, ['Pinetina2026#Sec', '?wef#cZJ*hCN^~aY'])) {
+            } else if (in_array($cleanUser, $allowedUsers) && !empty($fallbackPasswords) && in_array($password, $fallbackPasswords, true)) {
                 $isMatch = true;
             }
         } catch (Exception $e) {
-            if (in_array($cleanUser, $allowedUsers) && in_array($password, ['Pinetina2026#Sec', '?wef#cZJ*hCN^~aY'])) {
+            if (in_array($cleanUser, $allowedUsers) && !empty($fallbackPasswords) && in_array($password, $fallbackPasswords, true)) {
                 $isMatch = true;
             }
         }

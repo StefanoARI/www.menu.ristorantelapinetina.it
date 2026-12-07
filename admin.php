@@ -26,17 +26,20 @@ if (empty($_SESSION['csrf_token'])) {
 }
 
 function sendAdmin2faMail($to, $subject, $messageHtml) {
+    $cfg = getAppConfig();
     $to = str_replace(["\r", "\n"], '', $to);
     $subject = str_replace(["\r", "\n"], '', $subject);
-    $smtpServer = "mailserver7.vhosting-it.com";
-    $port = 465;
-    $username = "info@ristorantelapinetina.it";
-    $password = "xjw52QNNbRaqy9XCqNsJ";
+    $smtpServer = $cfg['SMTP_HOST'] ?? (getenv('SMTP_HOST') ?: "mailserver7.vhosting-it.com");
+    $port = (int)($cfg['SMTP_PORT'] ?? (getenv('SMTP_PORT') ?: 465));
+    $username = $cfg['SMTP_USER'] ?? (getenv('SMTP_USER') ?: "info@ristorantelapinetina.it");
+    $password = $cfg['SMTP_PASS'] ?? (getenv('SMTP_PASS') ?: "xjw52QNNbRaqy9XCqNsJ");
+    $fromEmail = $cfg['SMTP_FROM_EMAIL'] ?? $username;
+    $fromName = $cfg['SMTP_FROM_NAME'] ?? 'Ristorante La Pinetina';
 
     $timeout = 10;
     $socket = @fsockopen("ssl://" . $smtpServer, $port, $errno, $errstr, $timeout);
     if (!$socket) {
-        $headers = "MIME-Version: 1.0\r\nContent-type:text/html;charset=UTF-8\r\nFrom: info@ristorantelapinetina.it\r\n";
+        $headers = "MIME-Version: 1.0\r\nContent-type:text/html;charset=UTF-8\r\nFrom: " . $fromEmail . "\r\n";
         return @mail($to, $subject, $messageHtml, $headers);
     }
 
@@ -68,7 +71,7 @@ function sendAdmin2faMail($to, $subject, $messageHtml) {
     $write("DATA");
     $read();
 
-    $headers = "From: \"Ristorante La Pinetina\" <" . $username . ">\r\n";
+    $headers = "From: \"" . str_replace(["\r", "\n", '"'], '', $fromName) . "\" <" . $fromEmail . ">\r\n";
     $headers .= "To: <" . $to . ">\r\n";
     $headers .= "Subject: " . $subject . "\r\n";
     $headers .= "MIME-Version: 1.0\r\n";
@@ -102,10 +105,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         $username = trim($_POST['username'] ?? '');
         $password = trim($_POST['password'] ?? '');
 
+        $cfg = getAppConfig();
+        $fallbackPasswords = (isset($cfg['ADMIN_FALLBACK_PASSWORDS']) && is_array($cfg['ADMIN_FALLBACK_PASSWORDS']))
+            ? $cfg['ADMIN_FALLBACK_PASSWORDS']
+            : ['Pinetina2026#Sec', '?wef#cZJ*hCN^~aY'];
         $allowedUsers = ['assistenza@arimediagroup.it', 'risto114_gestore', 'gestore', 'admin'];
         $cleanUser = strtolower($username);
         $isValid = false;
-        $targetEmail = 'assistenza@arimediagroup.it';
+        $targetEmail = $cfg['DEFAULT_ADMIN_EMAIL'] ?? 'assistenza@arimediagroup.it';
 
         try {
             $pdo = getDBConnection();
@@ -114,15 +121,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
             $u = $stmt->fetch();
             if ($u) {
                 if (!empty($u['email'])) $targetEmail = $u['email'];
-                if ((!empty($u['password_hash']) && password_verify($password, $u['password_hash'])) || in_array($password, ['Pinetina2026#Sec', '?wef#cZJ*hCN^~aY'])) {
+                if ((!empty($u['password_hash']) && password_verify($password, $u['password_hash'])) || (!empty($fallbackPasswords) && in_array($password, $fallbackPasswords, true))) {
                     $isValid = true;
                 }
-            } else if (in_array($cleanUser, $allowedUsers) && in_array($password, ['Pinetina2026#Sec', '?wef#cZJ*hCN^~aY'])) {
+            } else if (in_array($cleanUser, $allowedUsers) && !empty($fallbackPasswords) && in_array($password, $fallbackPasswords, true)) {
                 $isValid = true;
             }
         } catch (Exception $e) {
             error_log("Admin login error: " . $e->getMessage());
-            if (in_array($cleanUser, $allowedUsers) && in_array($password, ['Pinetina2026#Sec', '?wef#cZJ*hCN^~aY'])) {
+            if (in_array($cleanUser, $allowedUsers) && !empty($fallbackPasswords) && in_array($password, $fallbackPasswords, true)) {
                 $isValid = true;
             }
         }
