@@ -21,10 +21,10 @@ function getAppConfig() {
 
 $__appCfg = getAppConfig();
 define('DB_HOST', $__appCfg['DB_HOST'] ?? (getenv('DB_HOST') ?: 'localhost'));
-define('DB_NAME', $__appCfg['DB_NAME'] ?? (getenv('DB_NAME') ?: 'risto114_menu'));
-define('DB_USER', $__appCfg['DB_USER'] ?? (getenv('DB_USER') ?: 'risto114_gestore'));
-define('DB_PASS_PRIMARY', $__appCfg['DB_PASS_PRIMARY'] ?? (getenv('DB_PASS_PRIMARY') ?: '?wef#cZJ*hCN^~aY'));
-define('DB_PASS_SECONDARY', $__appCfg['DB_PASS_SECONDARY'] ?? (getenv('DB_PASS_SECONDARY') ?: 'Pinetina2026#Sec'));
+define('DB_NAME', $__appCfg['DB_NAME'] ?? (getenv('DB_NAME') ?: ''));
+define('DB_USER', $__appCfg['DB_USER'] ?? (getenv('DB_USER') ?: ''));
+define('DB_PASS_PRIMARY', $__appCfg['DB_PASS_PRIMARY'] ?? (getenv('DB_PASS_PRIMARY') ?: ''));
+define('DB_PASS_SECONDARY', $__appCfg['DB_PASS_SECONDARY'] ?? (getenv('DB_PASS_SECONDARY') ?: ''));
 define('DB_CHARSET', $__appCfg['DB_CHARSET'] ?? 'utf8mb4');
 
 function initTablesIfMissing($pdo) {
@@ -49,13 +49,18 @@ function initTablesIfMissing($pdo) {
             role VARCHAR(50) DEFAULT 'Gestore'
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;");
 
-        // 3. Ensure Super Admin exists
+        // 3. Ensure Super Admin exists if an initial bootstrap password is provided in config/env
         $checkUsers = $pdo->query("SELECT COUNT(*) FROM admin_users");
         if ((int)$checkUsers->fetchColumn() === 0) {
-            $defaultHash = password_hash('Pinetina2026#Sec', PASSWORD_DEFAULT);
-            $uStmt = $pdo->prepare("INSERT INTO admin_users (username, password_hash, email, role) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE email=VALUES(email)");
-            $uStmt->execute(['assistenza@arimediagroup.it', $defaultHash, 'assistenza@arimediagroup.it', 'Super Admin']);
-            $uStmt->execute(['risto114_gestore', $defaultHash, 'assistenza@arimediagroup.it', 'Gestore']);
+            $cfg = getAppConfig();
+            $initialPass = $cfg['INITIAL_ADMIN_PASSWORD'] ?? getenv('INITIAL_ADMIN_PASSWORD');
+            if (!empty($initialPass)) {
+                $defaultHash = password_hash($initialPass, PASSWORD_DEFAULT);
+                $defaultEmail = $cfg['DEFAULT_ADMIN_EMAIL'] ?? 'assistenza@arimediagroup.it';
+                $uStmt = $pdo->prepare("INSERT INTO admin_users (username, password_hash, email, role) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE email=VALUES(email)");
+                $uStmt->execute([$defaultEmail, $defaultHash, $defaultEmail, 'Super Admin']);
+                $uStmt->execute(['risto114_gestore', $defaultHash, $defaultEmail, 'Gestore']);
+            }
         }
 
         // 4. Ensure Default Menus exist if table is empty
@@ -501,6 +506,10 @@ function seedDefaultMenus($pdo) {
 }
 
 function getDBConnection() {
+    if (empty(DB_NAME) || empty(DB_USER) || empty(DB_PASS_PRIMARY)) {
+        error_log("Database configuration missing in config.local.php or environment.");
+        throw new \PDOException("Configurazione database mancante.");
+    }
     $dsn = "mysql:host=" . DB_HOST . ";dbname=" . DB_NAME . ";charset=" . DB_CHARSET;
     $options = [
         PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
@@ -513,8 +522,8 @@ function getDBConnection() {
     try {
         $pdo = new PDO($dsn, DB_USER, DB_PASS_PRIMARY, $options);
     } catch (\PDOException $e) {
-        // Fallback to secondary password if access denied
-        if ($e->getCode() == 1045 || strpos($e->getMessage(), '1045') !== false) {
+        // Fallback to secondary password if configured and access denied
+        if (!empty(DB_PASS_SECONDARY) && ($e->getCode() == 1045 || strpos($e->getMessage(), '1045') !== false)) {
             try {
                 $pdo = new PDO($dsn, DB_USER, DB_PASS_SECONDARY, $options);
             } catch (\PDOException $e2) {

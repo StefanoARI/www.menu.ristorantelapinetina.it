@@ -55,19 +55,24 @@ app.use((req, res, next) => {
 
 const PORT = process.env.PORT || 3000;
 
-// Real SMTP Transporter configuration
-const smtpTransporter = nodemailer.createTransport({
-  host: 'mailserver7.vhosting-it.com',
-  port: 465,
-  secure: true, // SSL/TLS
-  auth: {
-    user: 'info@ristorantelapinetina.it',
-    pass: 'xjw52QNNbRaqy9XCqNsJ'
-  },
-  tls: {
-    rejectUnauthorized: process.env.SMTP_INSECURE_TLS !== 'true'
-  }
-});
+// Real SMTP Transporter configuration (loaded from environment variables)
+const smtpHost = process.env.SMTP_HOST || '';
+const smtpUser = process.env.SMTP_USER || '';
+const smtpPass = process.env.SMTP_PASS || '';
+const smtpTransporter = smtpHost && smtpUser && smtpPass
+  ? nodemailer.createTransport({
+      host: smtpHost,
+      port: Number(process.env.SMTP_PORT || 465),
+      secure: Number(process.env.SMTP_PORT || 465) === 465,
+      auth: {
+        user: smtpUser,
+        pass: smtpPass
+      },
+      tls: {
+        rejectUnauthorized: process.env.SMTP_INSECURE_TLS !== 'true'
+      }
+    })
+  : null;
 
 const europeanAllergens = [
   {
@@ -115,8 +120,8 @@ interface AdminUser {
 }
 
 let adminUsers: AdminUser[] = [
-  { id: '1', username: 'assistenza@arimediagroup.it', email: 'assistenza@arimediagroup.it', role: 'Super Admin', password: 'Pinetina2026#Sec' },
-  { id: '2', username: 'risto114_gestore', email: 'assistenza@arimediagroup.it', role: 'Gestore', password: 'Pinetina2026#Sec' }
+  { id: '1', username: 'assistenza@arimediagroup.it', email: 'assistenza@arimediagroup.it', role: 'Super Admin', password: process.env.ADMIN_DEV_PASSWORD || '' },
+  { id: '2', username: 'risto114_gestore', email: 'assistenza@arimediagroup.it', role: 'Gestore', password: process.env.ADMIN_DEV_PASSWORD || '' }
 ];
 
 let menuData: Record<string, any> = {
@@ -330,10 +335,10 @@ app.post('/api/auth/login', async (req, res) => {
   const cleanPass = (password || '').trim();
   const matchedUser = adminUsers.find(u => u.username.toLowerCase() === cleanUser || u.email.toLowerCase() === cleanUser);
 
-  // Check password validity
-  const masterPasswords = ['Pinetina2026#Sec', '?wef#cZJ*hCN^~aY'];
+  // Check password validity against configured dev password or per-user password
+  const envPass = process.env.ADMIN_DEV_PASSWORD || '';
   const userPassMatch = matchedUser?.password ? matchedUser.password === cleanPass : false;
-  const isPassValid = masterPasswords.includes(cleanPass) || userPassMatch;
+  const isPassValid = Boolean(cleanPass) && ((Boolean(envPass) && cleanPass === envPass) || userPassMatch);
 
   const isUserValid = Boolean(matchedUser) || ['assistenza@arimediagroup.it', 'risto114_gestore', 'gestore', 'admin'].includes(cleanUser);
   const isMatch = isUserValid && isPassValid;
@@ -349,30 +354,34 @@ app.post('/api/auth/login', async (req, res) => {
       attempts: 0
     };
 
-    // Send real email via SMTP
-    try {
-      await smtpTransporter.sendMail({
-        from: '"Ristorante La Pinetina" <info@ristorantelapinetina.it>',
-        to: targetEmail,
-        subject: `Codice di Verifica 2FA: ${code} - Ristorante La Pinetina`,
-        html: `
-          <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 25px; border: 1px solid #e5e7eb; border-radius: 12px; background-color: #ffffff;">
-            <div style="text-align: center; margin-bottom: 20px;">
-              <h2 style="color: #27684a; margin: 0; font-size: 24px;">Ristorante La Pinetina</h2>
-              <p style="color: #6b7280; font-size: 14px; margin-top: 4px;">Pannello di Gestione Menù Digitali</p>
+    // Send real email via SMTP if configured
+    if (smtpTransporter) {
+      try {
+        await smtpTransporter.sendMail({
+          from: `"Ristorante La Pinetina" <${smtpUser}>`,
+          to: targetEmail,
+          subject: `Codice di Verifica 2FA: ${code} - Ristorante La Pinetina`,
+          html: `
+            <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 25px; border: 1px solid #e5e7eb; border-radius: 12px; background-color: #ffffff;">
+              <div style="text-align: center; margin-bottom: 20px;">
+                <h2 style="color: #27684a; margin: 0; font-size: 24px;">Ristorante La Pinetina</h2>
+                <p style="color: #6b7280; font-size: 14px; margin-top: 4px;">Pannello di Gestione Menù Digitali</p>
+              </div>
+              <p style="font-size: 15px; color: #374151;">Gentile Gestore,</p>
+              <p style="font-size: 15px; color: #374151;">È stato richiesto l'accesso all'Area Riservata. Utilizza il seguente codice temporaneo a 6 cifre per completare l'autenticazione:</p>
+              <div style="font-size: 32px; font-weight: bold; color: #27684a; letter-spacing: 6px; margin: 25px 0; padding: 18px; background: #f0fdf4; border: 2px dashed #27684a; text-align: center; border-radius: 10px;">
+                ${code}
+              </div>
+              <p style="font-size: 13px; color: #9ca3af; line-height: 1.5;">Il codice scadrà tra 15 minuti. Se non sei stato tu a richiedere questo codice, ti preghiamo di ignorare questo messaggio.</p>
             </div>
-            <p style="font-size: 15px; color: #374151;">Gentile Gestore,</p>
-            <p style="font-size: 15px; color: #374151;">È stato richiesto l'accesso all'Area Riservata. Utilizza il seguente codice temporaneo a 6 cifre per completare l'autenticazione:</p>
-            <div style="font-size: 32px; font-weight: bold; color: #27684a; letter-spacing: 6px; margin: 25px 0; padding: 18px; background: #f0fdf4; border: 2px dashed #27684a; text-align: center; border-radius: 10px;">
-              ${code}
-            </div>
-            <p style="font-size: 13px; color: #9ca3af; line-height: 1.5;">Il codice scadrà tra 15 minuti. Se non sei stato tu a richiedere questo codice, ti preghiamo di ignorare questo messaggio.</p>
-          </div>
-        `
-      });
-      console.log(`[SMTP] Email successfully sent to ${maskEmail(targetEmail)}`);
-    } catch (smtpErr) {
-      console.error('[SMTP Error]: Could not send email', smtpErr);
+          `
+        });
+        console.log(`[SMTP] Email successfully sent to ${maskEmail(targetEmail)}`);
+      } catch (smtpErr) {
+        console.error('[SMTP Error]: Could not send email', smtpErr);
+      }
+    } else {
+      console.warn('[SMTP Warning]: SMTP environment variables not configured.');
     }
 
     res.json({ success: true, requires2FA: true, email: maskEmail(targetEmail) });

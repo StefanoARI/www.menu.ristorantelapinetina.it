@@ -29,15 +29,17 @@ function sendAdmin2faMail($to, $subject, $messageHtml) {
     $cfg = getAppConfig();
     $to = str_replace(["\r", "\n"], '', $to);
     $subject = str_replace(["\r", "\n"], '', $subject);
-    $smtpServer = $cfg['SMTP_HOST'] ?? (getenv('SMTP_HOST') ?: "mailserver7.vhosting-it.com");
+    $smtpServer = $cfg['SMTP_HOST'] ?? (getenv('SMTP_HOST') ?: '');
     $port = (int)($cfg['SMTP_PORT'] ?? (getenv('SMTP_PORT') ?: 465));
-    $username = $cfg['SMTP_USER'] ?? (getenv('SMTP_USER') ?: "info@ristorantelapinetina.it");
-    $password = $cfg['SMTP_PASS'] ?? (getenv('SMTP_PASS') ?: "xjw52QNNbRaqy9XCqNsJ");
-    $fromEmail = $cfg['SMTP_FROM_EMAIL'] ?? $username;
+    $username = $cfg['SMTP_USER'] ?? (getenv('SMTP_USER') ?: '');
+    $password = $cfg['SMTP_PASS'] ?? (getenv('SMTP_PASS') ?: '');
+    $fromEmail = $cfg['SMTP_FROM_EMAIL'] ?? ($username ?: 'no-reply@ristorantelapinetina.it');
     $fromName = $cfg['SMTP_FROM_NAME'] ?? 'Ristorante La Pinetina';
 
     $timeout = 10;
-    $socket = @fsockopen("ssl://" . $smtpServer, $port, $errno, $errstr, $timeout);
+    $socket = (!empty($smtpServer) && !empty($username) && !empty($password))
+        ? @fsockopen("ssl://" . $smtpServer, $port, $errno, $errstr, $timeout)
+        : false;
     if (!$socket) {
         $headers = "MIME-Version: 1.0\r\nContent-type:text/html;charset=UTF-8\r\nFrom: " . $fromEmail . "\r\n";
         return @mail($to, $subject, $messageHtml, $headers);
@@ -108,7 +110,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         $cfg = getAppConfig();
         $fallbackPasswords = (isset($cfg['ADMIN_FALLBACK_PASSWORDS']) && is_array($cfg['ADMIN_FALLBACK_PASSWORDS']))
             ? $cfg['ADMIN_FALLBACK_PASSWORDS']
-            : ['Pinetina2026#Sec', '?wef#cZJ*hCN^~aY'];
+            : [];
         $allowedUsers = ['assistenza@arimediagroup.it', 'risto114_gestore', 'gestore', 'admin'];
         $cleanUser = strtolower($username);
         $isValid = false;
