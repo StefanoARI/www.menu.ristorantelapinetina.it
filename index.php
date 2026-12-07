@@ -90,8 +90,8 @@ session_start();
       ]
     }
     </script>
-    <script type="module" crossorigin src="assets/index-DqPv5wPU.js"></script>
-    <link rel="stylesheet" crossorigin href="assets/index-kGQc_nlr.css">
+    <script type="module" crossorigin src="assets/index-BC2d2Y-O.js"></script>
+    <link rel="stylesheet" crossorigin href="assets/index-BnjbPFVH.css">
   </head>
   <body>
     <div id="root"></div>

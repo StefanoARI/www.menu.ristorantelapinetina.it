@@ -11,6 +11,74 @@ import { fullBusinessLunchMenu } from './data/businessLunchData';
 import { fullAllaCartaMenu } from './data/allaCartaData';
 import { fullSerataBollitoMenu } from './data/serataBollitoData';
 
+interface AllergenDefinition {
+  id: number;
+  name: string;
+  subAllergens: string[];
+}
+
+const DEFAULT_EUROPEAN_ALLERGENS: AllergenDefinition[] = [
+  {
+    id: 1,
+    name: "1. Cereali contenenti glutine (grano, segale, orzo, avena, farro, kamut)",
+    subAllergens: ["Grano", "Segale", "Orzo", "Avena", "Farro", "Kamut"]
+  },
+  { id: 2, name: "2. Crostacei", subAllergens: [] },
+  { id: 3, name: "3. Uova", subAllergens: [] },
+  { id: 4, name: "4. Pesce", subAllergens: [] },
+  { id: 5, name: "5. Arachidi", subAllergens: [] },
+  { id: 6, name: "6. Soia", subAllergens: [] },
+  {
+    id: 7,
+    name: "7. Latte e derivati (latte vaccino, latte ovino, latte caprino)",
+    subAllergens: ["Latte vaccino", "Latte ovino", "Latte caprino"]
+  },
+  {
+    id: 8,
+    name: "8. Frutta a guscio (mandorle, noci, nocciole, anacardi, pistacchi)",
+    subAllergens: ["Mandorle", "Noci", "Nocciole", "Anacardi", "Pistacchi"]
+  },
+  { id: 9, name: "9. Sedano", subAllergens: [] },
+  { id: 10, name: "10. Senape", subAllergens: [] },
+  { id: 11, name: "11. Sesamo", subAllergens: [] },
+  {
+    id: 12,
+    name: "12. Anidride solforosa e solfiti (prodotto congelato, vino Bianco)",
+    subAllergens: ["Prodotto congelato", "Vino Bianco"]
+  },
+  { id: 13, name: "13. Lupini", subAllergens: [] },
+  {
+    id: 14,
+    name: "14. Molluschi (gasteropodi, bivalvi, cefalopodi)",
+    subAllergens: ["Gasteropodi", "Bivalvi", "Cefalopodi"]
+  }
+];
+
+const mergeAllergensWithDefaults = (apiAllergens?: any[]): AllergenDefinition[] => {
+  if (!Array.isArray(apiAllergens) || apiAllergens.length === 0) {
+    return DEFAULT_EUROPEAN_ALLERGENS;
+  }
+  return DEFAULT_EUROPEAN_ALLERGENS.map((def) => {
+    const match = apiAllergens.find((a: any) => Number(a?.id) === def.id);
+    if (!match) return def;
+    const subAllergens = Array.isArray(match.subAllergens) && match.subAllergens.length > 0
+      ? match.subAllergens
+      : def.subAllergens;
+    return {
+      id: def.id,
+      name: match.name || def.name,
+      subAllergens
+    };
+  });
+};
+
+const getItemSubAllergens = (item: any, algId: number): string[] => {
+  const map = item?.subAllergens;
+  if (!map || typeof map !== 'object' || Array.isArray(map)) return [];
+  const raw = map[String(algId)] ?? map[algId];
+  return Array.isArray(raw) ? raw.filter((s: any) => typeof s === 'string' && s.trim().length > 0) : [];
+};
+
 export default function App() {
   const urlParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
   const isEmbed = urlParams ? (urlParams.get('embed') === '1' || urlParams.get('embed') === 'true') : false;
@@ -22,7 +90,8 @@ export default function App() {
   const [adminSection, setAdminSection] = useState<'menus' | 'users' | 'new_menu' | 'embeds'>('menus');
   const [selectedMenuType, setSelectedMenuType] = useState<string>(initialMenuKey);
   const [menusData, setMenusData] = useState<any>(null);
-  const [allergensList, setAllergensList] = useState<any[]>([]);
+  const [allergensList, setAllergensList] = useState<AllergenDefinition[]>(DEFAULT_EUROPEAN_ALLERGENS);
+  const [customSubInputs, setCustomSubInputs] = useState<Record<string, string>>({});
   const [adminUsers, setAdminUsers] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [showAllergensModal, setShowAllergensModal] = useState(false);
@@ -112,7 +181,7 @@ export default function App() {
       }
 
       setMenusData(loadedMenus);
-      setAllergensList(data.allergens || []);
+      setAllergensList(mergeAllergensWithDefaults(data.allergens));
       setAdminUsers(data.users || []);
       const menuToSelect = (loadedMenus && loadedMenus[initialMenuKey]) ? initialMenuKey : (loadedMenus && Object.keys(loadedMenus)[0] ? Object.keys(loadedMenus)[0] : 'alla_carta');
       setSelectedMenuType(menuToSelect);
@@ -130,6 +199,7 @@ export default function App() {
         vini: fullWineMenu
       };
       setMenusData(fallbackMenus);
+      setAllergensList(DEFAULT_EUROPEAN_ALLERGENS);
       setSelectedMenuType(initialMenuKey in fallbackMenus ? initialMenuKey : 'alla_carta');
       setEditingMenu(JSON.parse(JSON.stringify(fallbackMenus[initialMenuKey in fallbackMenus ? initialMenuKey as keyof typeof fallbackMenus : 'alla_carta'])));
       setLoading(false);
@@ -630,14 +700,85 @@ export default function App() {
 
   const toggleItemAllergen = (catIndex: number, itemIndex: number, algId: number) => {
     const cats = [...editingMenu.categories];
-    const item = cats[catIndex].items[itemIndex];
-    if (!item.allergens) item.allergens = [];
-    if (item.allergens.includes(algId)) {
-      item.allergens = item.allergens.filter((id: number) => id !== algId);
+    const item = { ...cats[catIndex].items[itemIndex] };
+    const currentAllergens: number[] = Array.isArray(item.allergens) ? [...item.allergens] : [];
+    if (currentAllergens.includes(algId)) {
+      item.allergens = currentAllergens.filter((id: number) => id !== algId);
+      if (item.subAllergens && typeof item.subAllergens === 'object' && !Array.isArray(item.subAllergens)) {
+        const nextSubs = { ...item.subAllergens };
+        delete nextSubs[String(algId)];
+        delete nextSubs[algId];
+        if (Object.keys(nextSubs).length > 0) {
+          item.subAllergens = nextSubs;
+        } else {
+          delete item.subAllergens;
+        }
+      }
     } else {
-      item.allergens = [...item.allergens, algId].sort((a, b) => a - b);
+      item.allergens = [...currentAllergens, algId].sort((a, b) => a - b);
     }
+    cats[catIndex].items[itemIndex] = item;
     setEditingMenu({ ...editingMenu, categories: cats });
+  };
+
+  const toggleItemSubAllergen = (catIndex: number, itemIndex: number, algId: number, subName: string) => {
+    const cats = [...editingMenu.categories];
+    const item = { ...cats[catIndex].items[itemIndex] };
+    const currentSubs = getItemSubAllergens(item, algId);
+    const exists = currentSubs.some((s) => s.toLowerCase() === subName.toLowerCase());
+    const updatedSubs = exists
+      ? currentSubs.filter((s) => s.toLowerCase() !== subName.toLowerCase())
+      : [...currentSubs, subName];
+
+    const nextMap: Record<string, string[]> =
+      item.subAllergens && typeof item.subAllergens === 'object' && !Array.isArray(item.subAllergens)
+        ? { ...item.subAllergens }
+        : {};
+    delete nextMap[algId as any];
+
+    if (updatedSubs.length > 0) {
+      nextMap[String(algId)] = updatedSubs;
+    } else {
+      delete nextMap[String(algId)];
+    }
+
+    if (Object.keys(nextMap).length > 0) {
+      item.subAllergens = nextMap;
+    } else {
+      delete item.subAllergens;
+    }
+
+    cats[catIndex].items[itemIndex] = item;
+    setEditingMenu({ ...editingMenu, categories: cats });
+  };
+
+  const addCustomSubAllergen = (catIndex: number, itemIndex: number, algId: number, inputKey: string) => {
+    const rawVal = (customSubInputs[inputKey] || '').trim();
+    if (!rawVal) return;
+
+    const cats = [...editingMenu.categories];
+    const item = { ...cats[catIndex].items[itemIndex] };
+    const currentSubs = getItemSubAllergens(item, algId);
+    const parts = rawVal.split(',').map((p) => p.trim()).filter(Boolean);
+    const nextSubs = [...currentSubs];
+
+    for (const part of parts) {
+      if (!nextSubs.some((s) => s.toLowerCase() === part.toLowerCase())) {
+        nextSubs.push(part);
+      }
+    }
+
+    const nextMap: Record<string, string[]> =
+      item.subAllergens && typeof item.subAllergens === 'object' && !Array.isArray(item.subAllergens)
+        ? { ...item.subAllergens }
+        : {};
+    delete nextMap[algId as any];
+    nextMap[String(algId)] = nextSubs;
+    item.subAllergens = nextMap;
+
+    cats[catIndex].items[itemIndex] = item;
+    setEditingMenu({ ...editingMenu, categories: cats });
+    setCustomSubInputs((prev) => ({ ...prev, [inputKey]: '' }));
   };
 
   const addExtraToItem = (catIndex: number, itemIndex: number) => {
@@ -1130,11 +1271,28 @@ export default function App() {
                             {item.allergens && item.allergens.length > 0 && (
                               <div className="flex flex-wrap items-center gap-1.5 pt-1">
                                 <span className="text-xs text-stone-400 font-medium">Allergeni:</span>
-                                {item.allergens.map((algId: number) => (
-                                  <span key={algId} title={`Allergene ${algId}`} className="text-xs bg-white text-stone-700 font-bold px-2.5 py-0.5 rounded-md border border-stone-300 shadow-2xs">
-                                    N. {algId}
-                                  </span>
-                                ))}
+                                {item.allergens.map((algId: number) => {
+                                  const subs = getItemSubAllergens(item, algId);
+                                  const algInfo = allergensList.find((a) => a.id === algId);
+                                  const algLabel = algInfo ? algInfo.name : `Allergene ${algId}`;
+                                  const tooltip = subs.length > 0 ? `${algLabel} — Specifiche: ${subs.join(', ')}` : algLabel;
+                                  return (
+                                    <button
+                                      key={algId}
+                                      type="button"
+                                      onClick={() => setShowAllergensModal(true)}
+                                      title={tooltip}
+                                      className="text-xs bg-white text-stone-700 font-bold px-2.5 py-0.5 rounded-md border border-stone-300 shadow-2xs hover:border-[#27684a]/50 hover:text-[#27684a] transition text-left cursor-pointer"
+                                    >
+                                      <span>N. {algId}</span>
+                                      {subs.length > 0 && (
+                                        <span className="font-medium text-stone-500 ml-1">
+                                          ({subs.join(', ')})
+                                        </span>
+                                      )}
+                                    </button>
+                                  );
+                                })}
                               </div>
                             )}
                           </div>
@@ -1859,27 +2017,141 @@ export default function App() {
                                     ))}
                                   </div>
 
-                                  <div className="pl-8 bg-stone-50 p-3.5 rounded-xl border border-stone-200">
-                                    <span className="text-xs font-bold text-stone-700 block mb-2">Seleziona Allergeni UE (1-14) per questo prodotto:</span>
-                                    <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto p-1">
-                                      {allergensList.map((alg) => {
-                                        const isSelected = item.allergens && item.allergens.includes(alg.id);
-                                        return (
-                                          <button
-                                            key={alg.id}
-                                            type="button"
-                                            onClick={() => toggleItemAllergen(catIndex, itemIndex, alg.id)}
-                                            className={`text-[11px] font-semibold px-2.5 py-1 rounded-lg transition border ${
-                                              isSelected 
-                                                ? 'bg-[#27684a] text-white border-[#27684a] shadow-2xs' 
-                                                : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-100'
-                                            }`}
-                                          >
-                                            {alg.id}. {alg.name.replace(/^\d+\.\s*/, '').split(' ')[0]} {alg.name.replace(/^\d+\.\s*/, '').split(' ')[1] || ''}
-                                          </button>
-                                        );
-                                      })}
+                                  <div className="pl-8 bg-stone-50 p-3.5 rounded-xl border border-stone-200 space-y-3">
+                                    <div>
+                                      <span className="text-xs font-bold text-stone-700 block mb-2">Seleziona Allergeni UE (1-14) per questo prodotto:</span>
+                                      <div className="flex flex-wrap gap-1.5 p-1">
+                                        {allergensList.map((alg) => {
+                                          const isSelected = item.allergens && item.allergens.includes(alg.id);
+                                          const selectedSubsCount = getItemSubAllergens(item, alg.id).length;
+                                          return (
+                                            <button
+                                              key={alg.id}
+                                              type="button"
+                                              onClick={() => toggleItemAllergen(catIndex, itemIndex, alg.id)}
+                                              className={`text-[11px] font-semibold px-2.5 py-1 rounded-lg transition border ${
+                                                isSelected 
+                                                  ? 'bg-[#27684a] text-white border-[#27684a] shadow-2xs' 
+                                                  : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-100'
+                                              }`}
+                                            >
+                                              {alg.id}. {alg.name.replace(/^\d+\.\s*/, '').split('(')[0].trim().split(' ').slice(0, 3).join(' ')}
+                                              {isSelected && selectedSubsCount > 0 ? ` (${selectedSubsCount})` : ''}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
                                     </div>
+
+                                    {item.allergens && item.allergens.length > 0 && (
+                                      <div className="pt-2.5 border-t border-stone-200 space-y-2.5">
+                                        <span className="text-[11px] font-bold text-[#27684a] uppercase tracking-wide block">
+                                          Specifica Sotto-Allergeni (opzionale, per maggiore chiarezza):
+                                        </span>
+                                        <div className="space-y-2">
+                                          {item.allergens.map((algId: number) => {
+                                            const algInfo = allergensList.find((a) => a.id === algId);
+                                            const predefinedSubs = algInfo?.subAllergens || [];
+                                            const activeSubs = getItemSubAllergens(item, algId);
+                                            const customSubs = activeSubs.filter(
+                                              (s) => !predefinedSubs.some((p) => p.toLowerCase() === s.toLowerCase())
+                                            );
+                                            const inputKey = `${item.id || `${catIndex}_${itemIndex}`}_${algId}`;
+                                            const algShortName = algInfo
+                                              ? algInfo.name.replace(/^\d+\.\s*/, '').split('(')[0].trim()
+                                              : `Allergene ${algId}`;
+
+                                            return (
+                                              <div
+                                                key={algId}
+                                                onMouseDown={(e) => e.stopPropagation()}
+                                                className="bg-white p-2.5 rounded-lg border border-stone-200 space-y-2"
+                                              >
+                                                <div className="flex items-center justify-between gap-2">
+                                                  <span className="text-[11px] font-bold text-stone-800">
+                                                    N. {algId} · {algShortName}
+                                                  </span>
+                                                  {activeSubs.length > 0 && (
+                                                    <span className="text-[10px] font-semibold text-[#27684a] bg-[#27684a]/10 px-2 py-0.5 rounded-full">
+                                                      {activeSubs.join(', ')}
+                                                    </span>
+                                                  )}
+                                                </div>
+
+                                                {predefinedSubs.length > 0 && (
+                                                  <div className="flex flex-wrap gap-1.5">
+                                                    {predefinedSubs.map((sub) => {
+                                                      const isSubSelected = activeSubs.some(
+                                                        (s) => s.toLowerCase() === sub.toLowerCase()
+                                                      );
+                                                      return (
+                                                        <button
+                                                          key={sub}
+                                                          type="button"
+                                                          onClick={() => toggleItemSubAllergen(catIndex, itemIndex, algId, sub)}
+                                                          className={`text-[11px] font-medium px-2 py-0.5 rounded-md border transition ${
+                                                            isSubSelected
+                                                              ? 'bg-emerald-700 text-white border-emerald-700'
+                                                              : 'bg-stone-50 text-stone-700 border-stone-300 hover:bg-stone-100'
+                                                          }`}
+                                                        >
+                                                          {isSubSelected ? '✓ ' : '+ '}
+                                                          {sub}
+                                                        </button>
+                                                      );
+                                                    })}
+                                                  </div>
+                                                )}
+
+                                                {customSubs.length > 0 && (
+                                                  <div className="flex flex-wrap gap-1.5">
+                                                    {customSubs.map((sub) => (
+                                                      <button
+                                                        key={sub}
+                                                        type="button"
+                                                        onClick={() => toggleItemSubAllergen(catIndex, itemIndex, algId, sub)}
+                                                        title="Rimuovi sotto-allergene personalizzato"
+                                                        className="text-[11px] font-medium px-2 py-0.5 rounded-md border bg-emerald-700 text-white border-emerald-700 hover:bg-red-600 hover:border-red-600 transition"
+                                                      >
+                                                        {sub} ×
+                                                      </button>
+                                                    ))}
+                                                  </div>
+                                                )}
+
+                                                <div className="flex items-center gap-1.5 pt-0.5">
+                                                  <input
+                                                    type="text"
+                                                    placeholder="Altra specifica (es. spigola, noci pecan...)"
+                                                    value={customSubInputs[inputKey] || ''}
+                                                    onChange={(e) =>
+                                                      setCustomSubInputs((prev) => ({
+                                                        ...prev,
+                                                        [inputKey]: e.target.value
+                                                      }))
+                                                    }
+                                                    onKeyDown={(e) => {
+                                                      if (e.key === 'Enter') {
+                                                        e.preventDefault();
+                                                        addCustomSubAllergen(catIndex, itemIndex, algId, inputKey);
+                                                      }
+                                                    }}
+                                                    className="flex-1 px-2.5 py-1 text-[11px] text-stone-700 rounded-md border border-stone-300 outline-none focus:border-[#27684a]"
+                                                  />
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => addCustomSubAllergen(catIndex, itemIndex, algId, inputKey)}
+                                                    className="text-[11px] font-semibold px-2.5 py-1 rounded-md bg-stone-800 hover:bg-stone-900 text-white transition shrink-0"
+                                                  >
+                                                    + Aggiungi
+                                                  </button>
+                                                </div>
+                                              </div>
+                                            );
+                                          })}
+                                        </div>
+                                      </div>
+                                    )}
                                   </div>
 
                                   <div className="pl-8 flex flex-wrap items-center justify-between pt-2 border-t border-stone-100 gap-3">
@@ -2324,13 +2596,30 @@ export default function App() {
               <p className="text-stone-500 text-xs mt-1">Ristorante La Pinetina - Regolamento UE n. 1169/2011</p>
             </div>
 
-            <div className="space-y-3 bg-stone-50 p-6 rounded-2xl border border-stone-200 mb-8">
+            <div className="space-y-3 bg-stone-50 p-6 rounded-2xl border border-stone-200 mb-6">
               {allergensList.map((alg) => (
                 <div key={alg.id} className="text-sm text-stone-700 flex items-start space-x-3">
                   <span className="font-bold text-[#27684a] shrink-0 w-6 text-base">{alg.id}.</span>
-                  <span className="leading-relaxed">{alg.name.replace(/^\d+\.\s*/, '')}</span>
+                  <div className="leading-relaxed space-y-1">
+                    <div>{alg.name.replace(/^\d+\.\s*/, '')}</div>
+                    {alg.subAllergens && alg.subAllergens.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {alg.subAllergens.map((sub) => (
+                          <span
+                            key={sub}
+                            className="text-[11px] bg-white text-stone-600 px-2 py-0.5 rounded border border-stone-200 font-medium"
+                          >
+                            {sub}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               ))}
+              <p className="text-xs text-stone-500 italic pt-3 border-t border-stone-200">
+                I numeri indicano gli allergeni presenti o possibili tracce.
+              </p>
             </div>
 
             <button

@@ -43,20 +43,40 @@ const smtpTransporter = nodemailer.createTransport({
 });
 
 const europeanAllergens = [
-  { id: 1, name: "1. Cereali contenenti glutine (grano, segale, orzo, avena, farro, kamut)" },
-  { id: 2, name: "2. Crostacei" },
-  { id: 3, name: "3. Uova" },
-  { id: 4, name: "4. Pesce" },
-  { id: 5, name: "5. Arachidi" },
-  { id: 6, name: "6. Soia" },
-  { id: 7, name: "7. Latte e derivati" },
-  { id: 8, name: "8. Frutta a guscio (mandorle, noci, nocciole, pistacchi, ecc.)" },
-  { id: 9, name: "9. Sedano" },
-  { id: 10, name: "10. Senape" },
-  { id: 11, name: "11. Sesamo" },
-  { id: 12, name: "12. Anidride solforosa e solfiti" },
-  { id: 13, name: "13. Lupini" },
-  { id: 14, name: "14. Molluschi" }
+  {
+    id: 1,
+    name: "1. Cereali contenenti glutine (grano, segale, orzo, avena, farro, kamut)",
+    subAllergens: ["Grano", "Segale", "Orzo", "Avena", "Farro", "Kamut"]
+  },
+  { id: 2, name: "2. Crostacei", subAllergens: [] },
+  { id: 3, name: "3. Uova", subAllergens: [] },
+  { id: 4, name: "4. Pesce", subAllergens: [] },
+  { id: 5, name: "5. Arachidi", subAllergens: [] },
+  { id: 6, name: "6. Soia", subAllergens: [] },
+  {
+    id: 7,
+    name: "7. Latte e derivati (latte vaccino, latte ovino, latte caprino)",
+    subAllergens: ["Latte vaccino", "Latte ovino", "Latte caprino"]
+  },
+  {
+    id: 8,
+    name: "8. Frutta a guscio (mandorle, noci, nocciole, anacardi, pistacchi)",
+    subAllergens: ["Mandorle", "Noci", "Nocciole", "Anacardi", "Pistacchi"]
+  },
+  { id: 9, name: "9. Sedano", subAllergens: [] },
+  { id: 10, name: "10. Senape", subAllergens: [] },
+  { id: 11, name: "11. Sesamo", subAllergens: [] },
+  {
+    id: 12,
+    name: "12. Anidride solforosa e solfiti (prodotto congelato, vino Bianco)",
+    subAllergens: ["Prodotto congelato", "Vino Bianco"]
+  },
+  { id: 13, name: "13. Lupini", subAllergens: [] },
+  {
+    id: 14,
+    name: "14. Molluschi (gasteropodi, bivalvi, cefalopodi)",
+    subAllergens: ["Gasteropodi", "Bivalvi", "Cefalopodi"]
+  }
 ];
 
 interface AdminUser {
